@@ -423,16 +423,16 @@
 };
 
 &mdio0 {
-	rgmii_phy0: ethernet-phy@0 {
+	rgmii_phy0: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
-		reg = <0x0>;
+		reg = <1>;
 	};
 };
 
 &mdio1 {
-	rgmii_phy1: ethernet-phy@0 {
+	rgmii_phy1: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
-		reg = <0x0>;
+		reg = <1>;
 	};
 };
 
@@ -457,7 +457,7 @@
 
 &pmu_io_domains {
 	pmuio2-supply = <&vcc3v3_pmu>;
-	vccio1-supply = <&vccio_acodec>;
+	vccio1-supply = <&vcc_3v3>;
 	vccio3-supply = <&vccio_sd>;
 	vccio4-supply = <&vcc_3v3>;
 	vccio5-supply = <&vcc_3v3>;
@@ -594,7 +594,7 @@
 &uart7 {
 	pinctrl-0 = <&uart7m1_xfer>;
 	pinctrl-names = "default";
-	rts-gpios = <&gpio3 RK_PB5 GPIO_ACTIVE_HIGH>;
+	rts-gpios = <&gpio2 RK_PC1 GPIO_ACTIVE_HIGH>;
 	rs485-rts-active-high;
 	linux,rs485-enabled-at-boot-time;
 	status = "okay";
@@ -608,6 +608,7 @@
 	rtc: rtc@68 {
 		compatible = "dallas,ds1338";
 		reg = <0x68>;
+		vcc-supply = <&vcc3v3_sys>;
 	};
 
 	eeprom@50 {
