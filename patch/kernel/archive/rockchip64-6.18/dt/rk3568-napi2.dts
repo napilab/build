@@ -105,6 +105,18 @@
 		pinctrl-0 = <&vcc5v0_host_en_2>;
 	};
 
+	vbus_typec: regulator-vbus-typec {
+		compatible = "regulator-fixed";
+		regulator-name = "vbus_typec";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&vcc5v0_sys>;
+		gpio = <&gpio0 RK_PC2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&typec_pwren>;
+	};
+
 	hdmi-con {
 		compatible = "hdmi-connector";
 		type = "a";
@@ -418,23 +430,57 @@
 	};
 };
 
+&i2c1 {
+	status = "okay";
+
+	usb-typec@22 {
+		compatible = "fcs,fusb302";
+		reg = <0x22>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PC6 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&typec_int>;
+		vbus-supply = <&vbus_typec>;
+
+		connector {
+			compatible = "usb-c-connector";
+			label = "USB-C";
+			data-role = "dual";
+			power-role = "dual";
+			try-power-role = "sink";
+			typec-power-opmode = "default";
+			pd-disable;
+
+			port {
+				typec_role: endpoint {
+					remote-endpoint = <&usb0_role>;
+				};
+			};
+		};
+	};
+};
+
 &i2s0_8ch {
 	status = "okay";
 };
 
 &mdio0 {
-	rgmii_phy0: ethernet-phy@0 {
+	rgmii_phy0: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
-		reg = <0x0>;
-		realtek,led-data = <0xc160>;
+		reg = <1>;
+		interrupt-parent = <&gpio3>;
+		interrupts = <RK_PC7 IRQ_TYPE_LEVEL_LOW>;
+		realtek,led-data = <0x820b>;
 	};
 };
 
 &mdio1 {
-	rgmii_phy1: ethernet-phy@0 {
+	rgmii_phy1: ethernet-phy@1 {
 		compatible = "ethernet-phy-ieee802.3-c22";
-		reg = <0x0>;
-		realtek,led-data = <0xc160>;
+		reg = <1>;
+		interrupt-parent = <&gpio3>;
+		interrupts = <RK_PC6 IRQ_TYPE_LEVEL_LOW>;
+		realtek,led-data = <0x820b>;
 	};
 };
 
@@ -447,6 +493,14 @@
 	};
 
 	usb {
+		typec_int: typec-int {
+			rockchip,pins = <0 RK_PC6 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+
+		typec_pwren: typec-pwren {
+			rockchip,pins = <0 RK_PC2 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+
 		vcc5v0_host_en_1: vcc5v0-host-en-1 {
 			rockchip,pins = <0 RK_PA6 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
@@ -459,7 +513,7 @@
 
 &pmu_io_domains {
 	pmuio2-supply = <&vcc3v3_pmu>;
-	vccio1-supply = <&vccio_acodec>;
+	vccio1-supply = <&vcc_3v3>;
 	vccio3-supply = <&vccio_sd>;
 	vccio4-supply = <&vcc_3v3>;
 	vccio5-supply = <&vcc_3v3>;
@@ -559,9 +613,16 @@
 };
 
 &usb_host0_xhci {
-	dr_mode = "host";
-	maximum-speed = "high-speed";
+	dr_mode = "otg";
+	maximum-speed = "super-speed";
+	usb-role-switch;
 	status = "okay";
+
+	port {
+		usb0_role: endpoint {
+			remote-endpoint = <&typec_role>;
+		};
+	};
 };
 
 &usb_host1_xhci {
@@ -617,7 +678,7 @@
 &uart7 {
 	pinctrl-0 = <&uart7m1_xfer>;
 	pinctrl-names = "default";
-	rts-gpios = <&gpio3 RK_PB5 GPIO_ACTIVE_HIGH>;
+	rts-gpios = <&gpio2 RK_PC1 GPIO_ACTIVE_HIGH>;
 	rs485-rts-active-high;
 	linux,rs485-enabled-at-boot-time;
 	status = "okay";
@@ -631,6 +692,7 @@
 	rtc: rtc@68 {
 		compatible = "dallas,ds1338";
 		reg = <0x68>;
+		vcc-supply = <&vcc3v3_sys>;
 	};
 
 	eeprom@50 {

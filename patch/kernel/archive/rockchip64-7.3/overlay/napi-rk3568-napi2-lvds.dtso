@@ -12,25 +12,8 @@
 	fragment@0 {
 		target-path = "/";
 		__overlay__ {
-			backlight: backlight {
-				compatible = "gpio-backlight";
-				gpios = <&gpio0 RK_PC3 GPIO_ACTIVE_HIGH>;
-				default-on;
-			};
-			vcc3v3_lcd0_n: vcc3v3-lcd0-n {
-				compatible = "regulator-fixed";
-				regulator-name = "vcc3v3_lcd0_n";
-				regulator-min-microvolt = <3300000>;
-				regulator-max-microvolt = <3300000>;
-				enable-active-high;
-				gpio = <&gpio0 RK_PC7 GPIO_ACTIVE_HIGH>;
-				vin-supply = <&vcc_3v3>;
-				regulator-boot-on;
-			};
 			panel_lvds0: panel-lvds0 {
 				compatible = "panel-lvds";
-				backlight = <&backlight>;
-				power-supply = <&vcc3v3_lcd0_n>;
 				enable-delay-ms = <20>;
 				prepare-delay-ms = <20>;
 				unprepare-delay-ms = <20>;
