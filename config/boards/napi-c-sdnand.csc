@@ -8,7 +8,7 @@ BOOTPATCHDIR+=" v2024.10/board_napi-c"
 
 INSTALL_HEADERS="no"
 PACKAGE_LIST_BOARD_REMOVE+=" python3-pip git make cmake gcc build-essential flex bison libssl-dev pkg-config \
-	automake dkms libnl-3-dev libnl-genl-3-dev libwrap0-dev pahole"
+	automake dkms libnl-3-dev libnl-genl-3-dev libwrap0-dev pahole apt-file"
 
 function post_post_debootstrap_tweaks__napi_c_sdnand_clean_apt_lists() {
 	run_host_command_logged rm -rf "${SDCARD:?}/var/lib/apt/lists"
