@@ -443,17 +443,10 @@
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
-			data-role = "dual";
-			power-role = "dual";
-			try-power-role = "sink";
+			data-role = "host";
+			power-role = "source";
 			typec-power-opmode = "default";
 			pd-disable;
-
-			port {
-				typec_role: endpoint {
-					remote-endpoint = <&usb0_role>;
-				};
-			};
 		};
 	};
 };
@@ -611,16 +604,9 @@
 };
 
 &usb_host0_xhci {
-	dr_mode = "otg";
+	dr_mode = "host";
 	maximum-speed = "super-speed";
-	usb-role-switch;
 	status = "okay";
-
-	port {
-		usb0_role: endpoint {
-			remote-endpoint = <&typec_role>;
-		};
-	};
 };
 
 &usb_host1_xhci {
