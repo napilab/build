@@ -52,6 +52,7 @@ on:
   push:
     tags:
       - "v*"
+      - "[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
   contents: read
@@ -73,6 +74,8 @@ jobs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       tag: ${{ steps.matrix.outputs.tag }}
       revision: ${{ steps.matrix.outputs.revision }}
+      stable: ${{ steps.matrix.outputs.stable }}
+      upload_url: ${{ steps.release.outputs.upload_url }}
     steps:
       - name: Build matrix from the selected boards
         id: matrix
@@ -108,10 +111,6 @@ jobs:
               if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
                 builds+=("{\"board\":\"${board}\",\"branch\":\"${branch}\",\"release\":\"trixie\",\"variant\":\"minimal\"}")
                 builds+=("{\"board\":\"${board}\",\"branch\":\"${branch}\",\"release\":\"noble\",\"variant\":\"standard\"}")
-                if [[ "${board}" == napi-c || "${board}" == napi-c-sdnand ]]; then
-                  builds+=("{\"board\":\"${board}\",\"branch\":\"${branch}\",\"release\":\"trixie\",\"variant\":\"standard\"}")
-                  builds+=("{\"board\":\"${board}\",\"branch\":\"${branch}\",\"release\":\"noble\",\"variant\":\"minimal\"}")
-                fi
               else
                 builds+=("{\"board\":\"${board}\",\"branch\":\"${branch}\",\"release\":\"${CLI_RELEASE}\",\"variant\":\"${CLI_VARIANT}\"}")
               fi
@@ -133,9 +132,13 @@ jobs:
           fi
 
           revision="${INPUT_REVISION}"
+          stable=false
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             tag="${GITHUB_REF_NAME}"
             revision="${tag#v}"
+            if [[ "${GITHUB_EVENT_NAME}" == "push" && "${tag}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              stable=true
+            fi
           else
             tag="napi-$(date -u +%Y%m%d)-${GITHUB_RUN_NUMBER}"
           fi
@@ -149,6 +152,7 @@ jobs:
             echo "matrix={\"include\":[${json%,}]}"
             echo "tag=${tag}"
             echo "revision=${revision}"
+            echo "stable=${stable}"
             echo "images<<NAPI_IMAGES"
             printf '%s\n' "${builds[@]}" | jq -r '"| \(.board) | \(.release) | \(.variant) |"'
             echo "NAPI_IMAGES"
@@ -156,6 +160,7 @@ jobs:
           echo "Boards: ${boards[*]}; tag: ${tag}; revision: ${revision:-<revision from VERSION>}"
 
       - name: Create pre-release
+        id: release
         uses: ncipollo/release-action@v1.21.0
         with:
           tag: ${{ steps.matrix.outputs.tag }}
@@ -170,7 +175,7 @@ jobs:
 
             Commit ${{ github.sha }}, build ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
-            ${{ github.ref_type == 'tag' && 'Stays a pre-release until every selected board has built.' || 'Manual build, stays a pre-release.' }}
+            ${{ steps.matrix.outputs.stable != 'true' && 'This build stays a pre-release.' || '' }}
           prerelease: true
           makeLatest: "false"
           allowUpdates: true
@@ -219,32 +224,43 @@ jobs:
             COMPRESS_OUTPUTIMAGE=sha,img,xz CLEAN_LEVEL=images \
             KERNEL_GIT=shallow "${args[@]}"
 
-      - name: Summary
+      - name: Summarize build images
+        uses: actions/github-script@v9.0.0
         env:
           BOARD: ${{ matrix.board }}
           RELEASE: ${{ matrix.release }}
           VARIANT: ${{ matrix.variant }}
-        run: |
-          shopt -s nullglob
-          images=(output/images/*.img.xz)
-          if (( ${#images[@]} == 0 )); then
-            echo "::error::The build produced no .img.xz"
-            exit 1
-          fi
-          {
-            echo "### ${BOARD} (${RELEASE}, ${VARIANT})"
-            echo "| Image | Size |"
-            echo "|---|---|"
-            for image in "${images[@]}"; do
-              echo "| $(basename "${image}") | $(du -h "${image}" | cut -f1) |"
-            done
-          } >> "${GITHUB_STEP_SUMMARY}"
+        with:
+          script: |
+            const { statSync } = require('node:fs');
+            const { basename } = require('node:path');
+            const { BOARD, RELEASE, VARIANT } = process.env;
+            const globber = await glob.create('output/images/*.img.xz', { matchDirectories: false });
+            const images = await globber.glob();
+            if (images.length === 0) {
+              throw new Error('The build produced no .img.xz');
+            }
+
+            const rows = images.sort().map(image => {
+              if (!statSync(`${image}.sha`, { throwIfNoEntry: false })?.isFile()) {
+                throw new Error(`Missing checksum for ${basename(image)}`);
+              }
+              const sizeMiB = statSync(image).size / 1024 ** 2;
+              return [basename(image), `${sizeMiB.toFixed(1)} MiB`];
+            });
+            await core.summary
+              .addHeading(`${BOARD} (${RELEASE}, ${VARIANT})`, 3)
+              .addTable([[{ data: 'Image', header: true }, { data: 'Size', header: true }], ...rows])
+              .write();
 
       - name: Upload to release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: gh release upload "${TAG}" output/images/*.img.xz output/images/*.img.xz.sha --clobber --repo "${GITHUB_REPOSITORY}"
+        uses: shogo82148/actions-upload-release-asset@v1.10.6
+        with:
+          upload_url: ${{ needs.prepare.outputs.upload_url }}
+          asset_path: |
+            output/images/*.img.xz
+            output/images/*.img.xz.sha
+          overwrite: true
 
   finalize:
     name: "Publish release"
@@ -254,29 +270,107 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Publish, keep as pre-release, or drop the empty release
+      - name: Download and verify release images
+        id: download
+        if: needs.build.result == 'success' && needs.prepare.outputs.stable == 'true'
+        timeout-minutes: 60
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
-          BUILD_RESULT: ${{ needs.build.result }}
+          MATRIX: ${{ needs.prepare.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          directory=$(mktemp -d "${RUNNER_TEMP}/napi-images.XXXXXXXX")
+          echo "directory=${directory}" >> "${GITHUB_OUTPUT}"
+          cd "${directory}"
+          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --pattern '*.img.xz' --pattern '*.img.xz.sha'
+
+          shopt -s nullglob
+          images=(*.img.xz)
+          checksums=(*.img.xz.sha)
+          expected=$(jq -r '.include | length' <<< "${MATRIX}")
+          if (( expected == 0 || ${#images[@]} != expected || ${#checksums[@]} != expected )); then
+            echo "::error::Expected ${expected} images and matching checksums"
+            exit 1
+          fi
+          for image in "${images[@]}"; do
+            sha256sum --check --strict -- "${image}.sha"
+          done
+
+      - name: Deploy stable images
+        id: deploy
+        if: steps.download.outcome == 'success'
+        timeout-minutes: 60
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IMAGE_DIR: ${{ steps.download.outputs.directory }}
+          DEPLOY_TARGET: ${{ secrets.NAPI_DEPLOY_TARGET }}
+          DEPLOY_PATH: ${{ secrets.NAPI_DEPLOY_PATH }}
+          DEPLOY_KEY: ${{ secrets.NAPI_DEPLOY_SSH_KEY }}
+          RSYNC_RSH: >-
+            ssh -F /dev/null -i key -o IdentitiesOnly=yes -o IdentityAgent=none
+            -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          : "${DEPLOY_TARGET:?Set NAPI_DEPLOY_TARGET to user@host}"
+          : "${DEPLOY_KEY:?Set NAPI_DEPLOY_SSH_KEY}"
+          [[ "${DEPLOY_PATH}" == /* ]] || fail "Set NAPI_DEPLOY_PATH to an absolute path"
+          [[ "${DEPLOY_PATH}" != *[[:cntrl:]]* ]] || fail "Remove control characters from NAPI_DEPLOY_PATH"
+
+          echo "::add-mask::${DEPLOY_TARGET%%@*}"
+          echo "::add-mask::${DEPLOY_TARGET#*@}"
+
+          umask 077
+          ssh_dir=$(mktemp -d "${RUNNER_TEMP}/napi-ssh.XXXXXXXX")
+          trap 'rm -rf -- "${ssh_dir}"' EXIT
+          cd "${ssh_dir}"
+          printf '%s\n' "${DEPLOY_KEY}" > key
+          unset DEPLOY_KEY
+
+          target="${DEPLOY_PATH%/}/${TAG}"
+          printf -v remote_target "'%s'" "${target//\'/\'\\\'\'}"
+          echo "Sending release images for ${TAG}"
+          rsync --perms --times --protect-args --chmod=F644 --delay-updates \
+            --human-readable --info=name1,progress2,stats1 --timeout=120 \
+            --rsync-path="mkdir -p -- ${remote_target} && exec rsync" -- \
+            "${IMAGE_DIR}"/*.img.xz{,.sha} "${DEPLOY_TARGET}:${target}/"
+          echo "Deployed images for ${TAG}" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Publish stable release
+        if: steps.deploy.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --prerelease=false --latest
+
+      - name: Clean up after a failed build
+        if: needs.build.result != 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           assets=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets | length')
-          if [[ "${BUILD_RESULT}" == "success" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            # only tag builds become real releases; the pre-release notice goes away with them
-            notes=$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json body --jq .body | sed '/^Stays a pre-release/d')
-            gh release edit "${TAG}" --repo "${GITHUB_REPOSITORY}" --prerelease=false --latest --notes "${notes}"
-            echo "Published ${TAG} with ${assets} assets" >> "${GITHUB_STEP_SUMMARY}"
-          elif [[ "${BUILD_RESULT}" == "success" ]]; then
-            echo "Manual build ${TAG} stays a pre-release with ${assets} assets" >> "${GITHUB_STEP_SUMMARY}"
-          elif (( assets == 0 )); then
-            if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-              gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --yes
-            else
-              gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --cleanup-tag --yes
-            fi
-            echo "::error::No board built; deleted the empty release ${TAG}"
-            exit 1
-          else
-            echo "::warning::Some boards failed (build: ${BUILD_RESULT}); ${TAG} stays a pre-release with ${assets} assets"
+          if (( assets > 0 )); then
+            echo "::warning::${TAG} stays a pre-release with ${assets} assets"
+            exit 0
           fi
+
+          args=()
+          [[ "${GITHUB_REF_TYPE}" != "tag" ]] && args+=(--cleanup-tag)
+          gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --yes "${args[@]}"
+          echo "::error::Deleted empty pre-release ${TAG}"
+          exit 1
+
+      - name: Remove downloaded images
+        if: always() && steps.download.outputs.directory != ''
+        env:
+          IMAGE_DIR: ${{ steps.download.outputs.directory }}
+        run: rm -rf -- "${IMAGE_DIR:?}"
