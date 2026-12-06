@@ -52,7 +52,9 @@
 			color = <LED_COLOR_ID_GREEN>;
 			function = LED_FUNCTION_STATUS;
 			gpios = <&gpio0 RK_PB7 GPIO_ACTIVE_HIGH>;
-			default-state = "off";
+			default-state = "on";
+			retain-state-suspended;
+			retain-state-shutdown;
 		};
 	};
 
