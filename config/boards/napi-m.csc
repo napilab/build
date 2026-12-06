@@ -22,11 +22,15 @@ CONSOLE_AUTOLOGIN="no"
 PACKAGE_LIST_BOARD="avahi-daemon vim net-tools minicom tcpdump screen memtester xxd tree i2c-tools util-linux-extra"
 
 function post_family_config__napi_m_vendor() {
-	declare -g BOOTSOURCE="https://github.com/QwaSeeK/u-boot.git"
-	declare -g BOOTBRANCH="branch:rk3562-vendor"
+	declare -g BOOTSOURCE="https://github.com/napilab/u-boot.git"
+	declare -g BOOTBRANCH="branch:napi-m-bsp"
 	declare -g BOOTPATCHDIR="none"
 	declare -g BOOTDIR="u-boot-${BOARD}"
-	declare -g BOOTDELAY=2
+	declare -g BOOTDELAY=5
+}
+
+function pre_config_uboot_target__napi_m_stage_bl31() {
+	run_host_command_logged cp -- "${RKBIN_DIR}/${BL31_BLOB}" bl31.elf
 }
 
 function custom_kernel_config__napi_m_soc() {
