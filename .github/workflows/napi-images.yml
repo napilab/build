@@ -262,55 +262,23 @@ jobs:
             output/images/*.img.xz.sha
           overwrite: true
 
-  finalize:
-    name: "Publish release"
+  deploy:
+    name: "Deploy stable images"
     needs: [prepare, build]
-    if: always() && needs.prepare.result == 'success'
+    if: needs.prepare.outputs.stable == 'true'
     runs-on: self-hosted
+    timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     steps:
-      - name: Download and verify release images
-        id: download
-        if: needs.build.result == 'success' && needs.prepare.outputs.stable == 'true'
-        timeout-minutes: 60
+      - name: Download release images on the deployment server
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           MATRIX: ${{ needs.prepare.outputs.matrix }}
-        run: |
-          set -euo pipefail
-          directory=$(mktemp -d "${RUNNER_TEMP}/napi-images.XXXXXXXX")
-          echo "directory=${directory}" >> "${GITHUB_OUTPUT}"
-          cd "${directory}"
-          gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
-            --pattern '*.img.xz' --pattern '*.img.xz.sha'
-
-          shopt -s nullglob
-          images=(*.img.xz)
-          checksums=(*.img.xz.sha)
-          expected=$(jq -r '.include | length' <<< "${MATRIX}")
-          if (( expected == 0 || ${#images[@]} != expected || ${#checksums[@]} != expected )); then
-            echo "::error::Expected ${expected} images and matching checksums"
-            exit 1
-          fi
-          for image in "${images[@]}"; do
-            sha256sum --check --strict -- "${image}.sha"
-          done
-
-      - name: Deploy stable images
-        id: deploy
-        if: steps.download.outcome == 'success'
-        timeout-minutes: 60
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-          IMAGE_DIR: ${{ steps.download.outputs.directory }}
           DEPLOY_TARGET: ${{ secrets.NAPI_DEPLOY_TARGET }}
           DEPLOY_PATH: ${{ secrets.NAPI_DEPLOY_PATH }}
           DEPLOY_KEY: ${{ secrets.NAPI_DEPLOY_SSH_KEY }}
-          RSYNC_RSH: >-
-            ssh -F /dev/null -i key -o IdentitiesOnly=yes -o IdentityAgent=none
-            -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new
         run: |
           set -euo pipefail
 
@@ -334,17 +302,54 @@ jobs:
           printf '%s\n' "${DEPLOY_KEY}" > key
           unset DEPLOY_KEY
 
-          target="${DEPLOY_PATH%/}/${TAG}"
-          printf -v remote_target "'%s'" "${target//\'/\'\\\'\'}"
-          echo "Sending release images for ${TAG}"
-          rsync --perms --times --protect-args --chmod=F644 --delay-updates \
-            --human-readable --info=name1,progress2,stats1 --timeout=120 \
-            --rsync-path="mkdir -p -- ${remote_target} && exec rsync" -- \
-            "${IMAGE_DIR}"/*.img.xz{,.sha} "${DEPLOY_TARGET}:${target}/"
+          expected=$(jq -er '.include | length | select(. > 0)' <<< "${MATRIX}")
+          {
+            printf 'export GH_TOKEN=%q\n' "${GH_TOKEN}"
+            printf 'repo=%q\ntag=%q\ntarget=%q\nexpected=%q\n' \
+              "${GITHUB_REPOSITORY}" "${TAG}" "${DEPLOY_PATH%/}/${TAG}" "${expected}"
+            cat <<'REMOTE'
+          set -euo pipefail
+          mkdir -p -- "${target}"
+          staging=$(mktemp -d "${target}/.incoming.XXXXXXXX")
+          trap 'rm -rf -- "${staging}"' EXIT
+          cd "${staging}"
+          echo "Downloading images for ${tag}"
+          gh release download "${tag}" --repo "${repo}" --pattern '*.img.xz' --pattern '*.img.xz.sha'
+          unset GH_TOKEN
+
+          shopt -s nullglob
+          images=(*.img.xz)
+          checksums=(*.img.xz.sha)
+          if (( ${#images[@]} != expected || ${#checksums[@]} != expected )); then
+            echo "::error::Expected ${expected} images and matching checksums"
+            exit 1
+          fi
+          for image in "${images[@]}"; do
+            read -r _ filename < "${image}.sha"
+            if [[ "${filename#\*}" != "${image}" ]]; then
+              echo "::error::Wrong filename in ${image}.sha"
+              exit 1
+            fi
+            sha256sum --check --strict -- "${image}.sha"
+          done
+          chmod 0644 -- "${images[@]}" "${checksums[@]}"
+          mv -f -- "${images[@]}" "${checksums[@]}" "${target}/"
+          REMOTE
+          } | ssh -T -F /dev/null -i key -o IdentitiesOnly=yes -o IdentityAgent=none \
+            -o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new \
+            -- "${DEPLOY_TARGET}" bash -s
           echo "Deployed images for ${TAG}" >> "${GITHUB_STEP_SUMMARY}"
 
+  finalize:
+    name: "Publish release"
+    needs: [prepare, build, deploy]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: self-hosted
+    permissions:
+      contents: write
+    steps:
       - name: Publish stable release
-        if: steps.deploy.outcome == 'success'
+        if: needs.deploy.result == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
@@ -368,9 +373,3 @@ jobs:
           gh release delete "${TAG}" --repo "${GITHUB_REPOSITORY}" --yes "${args[@]}"
           echo "::error::Deleted empty pre-release ${TAG}"
           exit 1
-
-      - name: Remove downloaded images
-        if: always() && steps.download.outputs.directory != ''
-        env:
-          IMAGE_DIR: ${{ steps.download.outputs.directory }}
-        run: rm -rf -- "${IMAGE_DIR:?}"
