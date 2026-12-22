@@ -1,0 +1,181 @@
+Subject: arm64: dts: rockchip: build the NAPI-M v1.0 IMX214 overlay
+
+--- a/arch/arm64/boot/dts/rockchip/overlay/Makefile
++++ b/arch/arm64/boot/dts/rockchip/overlay/Makefile
+@@ -23,3 +23,4 @@
++	napi-rk3562-napi-m-v10-imx214.dtbo \
+ 	orangepi-5-lcd1.dtbo \
+ 	orangepi-5-lcd2.dtbo \
+ 	orangepi-5-sata.dtbo \
+diff --git a/arch/arm64/boot/dts/rockchip/overlay/napi-rk3562-napi-m-v10-imx214.dts b/arch/arm64/boot/dts/rockchip/overlay/napi-rk3562-napi-m-v10-imx214.dts
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/rockchip/overlay/napi-rk3562-napi-m-v10-imx214.dts
+@@ -0,0 +1,2 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++#include "napi-rk3562-napi-m-v10-imx214.dtso"
+diff --git a/arch/arm64/boot/dts/rockchip/overlay/napi-rk3562-napi-m-v10-imx214.dtso b/arch/arm64/boot/dts/rockchip/overlay/napi-rk3562-napi-m-v10-imx214.dtso
+new file mode 100644
+--- /dev/null
++++ b/arch/arm64/boot/dts/rockchip/overlay/napi-rk3562-napi-m-v10-imx214.dtso
+@@ -0,0 +1,160 @@
++// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
++/*
++ * Radxa Camera 13M 214 on J9 of NAPI-M v1.0.
++ * Match the 3.3 V control signals to the camera I/O voltage before connecting J9.
++ */
++/dts-v1/;
++/plugin/;
++
++#include <dt-bindings/clock/rk3562-cru.h>
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/pinctrl/rockchip.h>
++
++&i2c4 {
++	#address-cells = <1>;
++	#size-cells = <0>;
++	clock-frequency = <100000>;
++	status = "okay";
++
++	imx214_lens: lens@c {
++		compatible = "dongwoon,dw9714";
++		reg = <0x0c>;
++		avdd-supply = <&vcc_3v3>;
++		rockchip,vcm-start-current = <10>;
++		rockchip,vcm-rated-current = <85>;
++		rockchip,vcm-step-mode = <3>;
++		rockchip,camera-module-index = <0>;
++		rockchip,camera-module-facing = "back";
++	};
++
++	camera@10 {
++		compatible = "sony,imx214";
++		reg = <0x10>;
++		clocks = <&cru CLK_CAM1_OUT2IO>;
++		clock-names = "xvclk";
++		pinctrl-names = "rockchip,camera_default", "rockchip,camera_sleep";
++		pinctrl-0 = <&camm0_clk1_out>;
++		pinctrl-1 = <>;
++		/* The vendor driver drives GPIO3_B5 high to release reset. */
++		reset-gpios = <&gpio3 RK_PB5 GPIO_ACTIVE_HIGH>;
++		/* J9 supplies the regulators on the camera module. */
++		avdd-supply = <&vcc_3v3>;
++		dovdd-supply = <&vcc_3v3>;
++		dvdd-supply = <&vcc_3v3>;
++		rockchip,camera-module-index = <0>;
++		rockchip,camera-module-facing = "back";
++		rockchip,camera-module-name = "RADXA-CAMERA-13M-214";
++		rockchip,camera-module-lens-name = "DEFAULT";
++		lens-focus = <&imx214_lens>;
++
++		port {
++			imx214_out: endpoint {
++				remote-endpoint = <&dphy0_in>;
++				data-lanes = <1 2 3 4>;
++			};
++		};
++	};
++};
++
++&csi2_dphy0 {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@0 {
++			reg = <0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			dphy0_in: endpoint@1 {
++				reg = <1>;
++				remote-endpoint = <&imx214_out>;
++				data-lanes = <1 2 3 4>;
++			};
++		};
++
++		port@1 {
++			reg = <1>;
++
++			dphy0_out: endpoint {
++				remote-endpoint = <&csi2_in>;
++			};
++		};
++	};
++};
++
++&mipi0_csi2 {
++	status = "okay";
++
++	ports {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		port@0 {
++			reg = <0>;
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			csi2_in: endpoint@1 {
++				reg = <1>;
++				remote-endpoint = <&dphy0_out>;
++			};
++		};
++
++		port@1 {
++			reg = <1>;
++
++			csi2_out: endpoint {
++				remote-endpoint = <&cif_in>;
++			};
++		};
++	};
++};
++
++&rkcif {
++	status = "okay";
++};
++
++&rkcif_mmu {
++	status = "okay";
++};
++
++&rkcif_mipi_lvds {
++	status = "okay";
++
++	port {
++		cif_in: endpoint {
++			remote-endpoint = <&csi2_out>;
++		};
++	};
++};
++
++&rkcif_mipi_lvds_sditf {
++	status = "okay";
++
++	port {
++		cif_sditf_out: endpoint {
++			remote-endpoint = <&isp_in>;
++		};
++	};
++};
++
++&rkisp {
++	status = "okay";
++};
++
++&rkisp_mmu {
++	status = "okay";
++};
++
++&rkisp_vir0 {
++	status = "okay";
++
++	port {
++		isp_in: endpoint {
++			remote-endpoint = <&cif_sditf_out>;
++		};
++	};
++};
