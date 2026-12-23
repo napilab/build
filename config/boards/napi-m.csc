@@ -31,4 +31,6 @@ function post_family_config__napi_m_vendor() {
 
 function custom_kernel_config__napi_m_soc() {
 	opts_y+=("CPU_RK3562" "CLK_RK3562" "ROCKCHIP_CSU")
+	# CIF must bind the camera before it clears pending subdevices.
+	opts_y+=("VIDEO_IMX214" "VIDEO_DW9714")
 }
