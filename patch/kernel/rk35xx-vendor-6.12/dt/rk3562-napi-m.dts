@@ -112,7 +112,8 @@
 
 &gmac1 {
 	phy-mode = "rmii";
-	clock_in_out = "input";
+	/* R59 straps the RTL8201F to accept 50 MHz on REF_CLK. */
+	clock_in_out = "output";
 	phy-supply = <&vcc_3v3>;
 	phy-handle = <&rtl8201f>;
 	snps,reset-gpio = <&gpio0 RK_PA6 GPIO_ACTIVE_LOW>;
