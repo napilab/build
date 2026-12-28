@@ -1,0 +1,216 @@
+Subject: [PATCH] NAPI-C: select the boot device with an Ethernet loopback plug
+
+Try USB, internal flash, then SD when the plug is present.
+Keep the default boot order otherwise.
+
+Based on https://github.com/QwaSeeK/build/pull/6
+---
+ cmd/Kconfig                     |   7 ++
+ cmd/Makefile                    |   1 +
+ cmd/napi_loopdetect.c           | 153 ++++++++++++++++++++++++++++++++++++++++
+ configs/napi-c-rk3308_defconfig |   3 +
+ 4 files changed, 164 insertions(+)
+
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+index 978f44e..dfa3c79 100644
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2030,6 +2030,13 @@ config CMD_MDIO
+ 	  The MDIO interface is orthogonal to the MII interface and extends
+ 	  it by adding access to more registers through indirect addressing.
+ 
++config CMD_NAPI_LOOPDETECT
++	bool "loopdetect"
++	depends on ROCKCHIP_RK3308 && GMAC_ROCKCHIP && DM_MDIO && PHYLIB
++	help
++	  Detect a passive Ethernet loopback plug on NAPI-C.
++	  Set napi_loop to 1 if the probe frame returns, or 0 otherwise.
++
+ config CMD_PING
+ 	bool "ping"
+ 	help
+diff --git a/cmd/Makefile b/cmd/Makefile
+index 87133cc..7a47e8a 100644
+--- a/cmd/Makefile
++++ b/cmd/Makefile
+@@ -114,6 +114,7 @@ obj-$(CONFIG_CMD_IO) += io.o
+ obj-$(CONFIG_CMD_MII) += mii.o
+ obj-$(CONFIG_CMD_MISC) += misc.o
+ obj-$(CONFIG_CMD_MDIO) += mdio.o
++obj-$(CONFIG_CMD_NAPI_LOOPDETECT) += napi_loopdetect.o
+ obj-$(CONFIG_CMD_PAUSE) += pause.o
+ obj-$(CONFIG_CMD_SLEEP) += sleep.o
+ obj-$(CONFIG_CMD_MMC) += mmc.o
+diff --git a/cmd/napi_loopdetect.c b/cmd/napi_loopdetect.c
+new file mode 100644
+index 0000000..784c31a
+--- /dev/null
++++ b/cmd/napi_loopdetect.c
+@@ -0,0 +1,153 @@
++// SPDX-License-Identifier: GPL-2.0+
++/* Detect a passive Ethernet loopback plug on NAPI-C. */
++
++#include <command.h>
++#include <dm.h>
++#include <env.h>
++#include <miiphy.h>
++#include <net.h>
++#include <phy.h>
++#include <linux/if_ether.h>
++#include <linux/iopoll.h>
++
++#define NAPI_LINK_US	3000000
++#define NAPI_RX_MS	333
++#define NAPI_TRIES	3
++
++static int napi_check_echo(struct udevice *dev)
++{
++	const struct eth_pdata *pdata = dev_get_plat(dev);
++	const struct eth_ops *ops = eth_get_ops(dev);
++	u8 frame[ETH_ZLEN] = { 0 };
++	struct ethernet_hdr *hdr = (struct ethernet_hdr *)frame;
++	u64 stamp = timer_get_us();
++	int i, ret;
++
++	memcpy(hdr->et_dest, pdata->enetaddr, ETH_ALEN);
++	memcpy(hdr->et_src, pdata->enetaddr, ETH_ALEN);
++	hdr->et_protlen = htons(0x88b5);
++	memcpy(frame + ETH_HLEN, "NAPILOOP", 8);
++	memcpy(frame + ETH_HLEN + 8, &stamp, sizeof(stamp));
++
++	for (i = 0; i < NAPI_TRIES; i++) {
++		ulong start;
++
++		ret = ops->send(dev, frame, sizeof(frame));
++		if (ret)
++			return ret;
++
++		start = get_timer(0);
++		while (get_timer(start) < NAPI_RX_MS) {
++			u8 *pkt = NULL;
++			bool match;
++			int len;
++
++			len = ops->recv(dev, 0, &pkt);
++			if (len == -EAGAIN) {
++				udelay(1000);
++				continue;
++			}
++			if (len < 0)
++				return len;
++
++			match = len >= ETH_ZLEN && pkt &&
++				!memcmp(pkt, frame, sizeof(frame));
++			ret = ops->free_pkt(dev, pkt, len);
++			if (ret)
++				return ret;
++			if (match)
++				return 1;
++		}
++	}
++
++	return 0;
++}
++
++static int napi_probe(struct udevice *dev, struct phy_device *phy)
++{
++	const struct eth_ops *ops = eth_get_ops(dev);
++	int autoneg = phy->autoneg;
++	int speed = phy->speed;
++	int duplex = phy->duplex;
++	int bmcr, status, ret, restore;
++
++	bmcr = phy_read(phy, MDIO_DEVAD_NONE, MII_BMCR);
++	if (bmcr < 0)
++		return bmcr;
++
++	/* A passive plug cannot negotiate reliably on cold boot. */
++	phy->autoneg = AUTONEG_DISABLE;
++	ret = phy_write(phy, MDIO_DEVAD_NONE, MII_BMCR,
++			BMCR_SPEED100 | BMCR_FULLDPLX);
++	if (ret)
++		goto out;
++
++	ret = read_poll_timeout(phy_read, status,
++				status < 0 || (status & BMSR_LSTATUS),
++				10000, NAPI_LINK_US, phy, MDIO_DEVAD_NONE,
++				MII_BMSR);
++	if (status < 0) {
++		ret = status;
++		goto out;
++	}
++	if (ret == -ETIMEDOUT) {
++		ret = 0;
++		goto out;
++	}
++
++	ret = ops->start(dev);
++	if (!ret)
++		ret = napi_check_echo(dev);
++	ops->stop(dev);
++
++out:
++	phy->autoneg = autoneg;
++	phy->speed = speed;
++	phy->duplex = duplex;
++	phy->link = 0;
++	if (bmcr & BMCR_ANENABLE)
++		bmcr |= BMCR_ANRESTART;
++	restore = phy_write(phy, MDIO_DEVAD_NONE, MII_BMCR, bmcr);
++
++	return restore ? restore : ret;
++}
++
++static int napi_loopdetect(void)
++{
++	struct phy_device *phy;
++	struct udevice *dev;
++	int ret;
++
++	ret = uclass_get_device_by_seq(UCLASS_ETH, 0, &dev);
++	if (ret)
++		return ret;
++	if (!device_is_compatible(dev, "rockchip,rk3308-gmac"))
++		return -ENODEV;
++	if (eth_is_active(dev))
++		return -EBUSY;
++
++	phy = dm_phy_find_by_ofnode(dev_get_phy_node(dev));
++	if (!phy || phy->dev != dev)
++		return -ENODEV;
++
++	return napi_probe(dev, phy);
++}
++
++static int do_napi_loopdetect(struct cmd_tbl *cmdtp, int flag, int argc,
++			      char *const argv[])
++{
++	int ret = napi_loopdetect();
++
++	if (env_set("napi_loop", ret == 1 ? "1" : "0"))
++		return CMD_RET_FAILURE;
++	if (ret < 0) {
++		printf("loopdetect failed (%d)\n", ret);
++		return CMD_RET_FAILURE;
++	}
++
++	printf("Ethernet loopback %s\n", ret ? "detected" : "absent");
++	return CMD_RET_SUCCESS;
++}
++
++U_BOOT_CMD(loopdetect, 1, 0, do_napi_loopdetect,
++	   "detect a passive Ethernet loopback plug on NAPI-C", "");
+diff --git a/configs/napi-c-rk3308_defconfig b/configs/napi-c-rk3308_defconfig
+index f2830c3..b0ed38c 100644
+--- a/configs/napi-c-rk3308_defconfig
++++ b/configs/napi-c-rk3308_defconfig
+@@ -20,6 +20,9 @@ CONFIG_DEFAULT_FDT_FILE="rockchip/rk3308-napi-c.dtb"
+ CONFIG_SPL_MAX_SIZE=0x40000
+ CONFIG_SPL_PAD_TO=0x7f8000
+ # CONFIG_SPL_RAW_IMAGE_SUPPORT is not set
++CONFIG_USE_PREBOOT=y
++CONFIG_PREBOOT="if loopdetect && test \"${napi_loop}\" = 1; then usb start; setenv boot_targets usb mmc0 mmc1 nvme scsi pxe dhcp spi; fi"
++CONFIG_CMD_NAPI_LOOPDETECT=y
+ CONFIG_CMD_GPIO=y
+ CONFIG_CMD_GPT=y
+ CONFIG_CMD_MMC=y
