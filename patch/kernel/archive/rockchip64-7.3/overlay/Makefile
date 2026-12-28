@@ -11,7 +11,6 @@ dtbo-$(CONFIG_ARCH_ROCKCHIP) += \
 	napi-rk3308-i2c3-m0.dtbo \
 	napi-rk3308-i2c3-m1.dtbo \
 	napi-rk3308-i2c3.dtbo \
-	napi-rk3308-napi-switch-sfp-1000basex.dtbo \
 	napi-rk3308-spi1-spidev.dtbo \
 	napi-rk3308-spi1-w5500.dtbo \
 	napi-rk3308-spi2-spidev.dtbo \
